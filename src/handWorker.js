@@ -18,47 +18,36 @@ function fail(err) {
 
 async function warmup(lm) {
   try {
-    const canvas = new OffscreenCanvas(96, 72);
+    const canvas = new OffscreenCanvas(384, 288);
     const ctx = canvas.getContext('2d');
     ctx.fillStyle = '#7a7a7a';
-    ctx.fillRect(0, 0, 96, 72);
+    ctx.fillRect(0, 0, 384, 288);
     const bitmap = await createImageBitmap(canvas);
-    lm.detectForVideo(bitmap, 1);
+    for (let i = 1; i <= 3; i++) {
+      lm.detectForVideo(bitmap, i);
+      lastTimestamp = i;
+    }
     bitmap.close?.();
-    lastTimestamp = 1;
   } catch (err) {
     console.warn('[hand] warmup skipped:', err?.message || err);
   }
 }
 
-async function createLandmarker(preferGpu) {
-  self.postMessage({ type: 'progress', stage: 'wasm' });
+async function createLandmarker() {
+  self.postMessage({ type: 'progress', stage: 'model' });
   const fileset = await FilesetResolver.forVisionTasks(wasmBase);
-  const options = (delegate) => ({
+  const lm = await HandLandmarker.createFromOptions(fileset, {
     baseOptions: {
       modelAssetPath: modelPath,
-      delegate,
+      delegate: 'CPU',
     },
     runningMode: 'VIDEO',
     numHands: 1,
-    minHandDetectionConfidence: 0.5,
-    minHandPresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
+    minHandDetectionConfidence: 0.45,
+    minHandPresenceConfidence: 0.45,
+    minTrackingConfidence: 0.45,
   });
-
-  if (preferGpu) {
-    try {
-      self.postMessage({ type: 'progress', stage: 'model-gpu' });
-      const lm = await HandLandmarker.createFromOptions(fileset, options('GPU'));
-      return { landmarker: lm, delegate: 'GPU' };
-    } catch (err) {
-      console.warn('[hand] GPU delegate unavailable, falling back to CPU:', err?.message || err);
-    }
-  }
-
-  self.postMessage({ type: 'progress', stage: 'model-cpu' });
-  const lm = await HandLandmarker.createFromOptions(fileset, options('CPU'));
-  return { landmarker: lm, delegate: 'CPU' };
+  return lm;
 }
 
 function serializeHandResult(result) {
@@ -78,10 +67,10 @@ self.onmessage = async (event) => {
 
   if (msg.type === 'init') {
     try {
-      const created = await createLandmarker(msg.preferGpu !== false);
-      await warmup(created.landmarker);
-      landmarker = created.landmarker;
-      self.postMessage({ type: 'ready', delegate: created.delegate });
+      const lm = await createLandmarker();
+      await warmup(lm);
+      landmarker = lm;
+      self.postMessage({ type: 'ready', delegate: 'CPU' });
     } catch (err) {
       fail(err);
     }
@@ -99,12 +88,16 @@ self.onmessage = async (event) => {
     try {
       const ts = Math.max(timestamp, lastTimestamp + 1);
       lastTimestamp = ts;
+      const t0 = performance.now();
       const result = landmarker.detectForVideo(bitmap, ts);
-      self.postMessage({ type: 'result', id, hand: serializeHandResult(result) });
+      const inferenceMs = performance.now() - t0;
+      self.postMessage({ type: 'result', id, hand: serializeHandResult(result), inferenceMs });
     } catch (err) {
       self.postMessage({
-        type: 'error',
-        message: err?.message ? String(err.message) : String(err),
+        type: 'result',
+        id,
+        hand: null,
+        error: err?.message ? String(err.message) : String(err),
       });
     } finally {
       bitmap?.close?.();

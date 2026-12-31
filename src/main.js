@@ -62,11 +62,11 @@ let failed = false;
 let debugPointer = false;
 
 const pointer = { x: 0, y: 0, roll: 0, tilt: 0, active: false };
-const stabilizer = new GestureStabilizer({ windowSize: 5, switchFrames: 4, handLostMs: 220 });
-const filterX = new OneEuroFilter({ minCutoff: 1.35, beta: 1.15, dCutoff: 1.0 });
-const filterY = new OneEuroFilter({ minCutoff: 1.35, beta: 1.15, dCutoff: 1.0 });
-const filterRoll = new OneEuroFilter({ minCutoff: 1.6, beta: 0.8, dCutoff: 1.0 });
-const filterTilt = new OneEuroFilter({ minCutoff: 1.6, beta: 0.8, dCutoff: 1.0 });
+const stabilizer = new GestureStabilizer();
+const filterX = new OneEuroFilter({ minCutoff: 1.5, beta: 1.45, dCutoff: 1.0 });
+const filterY = new OneEuroFilter({ minCutoff: 1.5, beta: 1.45, dCutoff: 1.0 });
+const filterRoll = new OneEuroFilter({ minCutoff: 1.7, beta: 1.0, dCutoff: 1.0 });
+const filterTilt = new OneEuroFilter({ minCutoff: 1.7, beta: 1.0, dCutoff: 1.0 });
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -115,7 +115,7 @@ function applyMode(mode) {
 function handleStage(stage) {
   if (stage === 'camera') {
     showLoading('正在启动摄像头...');
-  } else if (stage === 'model' || stage === 'wasm' || stage === 'model-gpu' || stage === 'model-cpu') {
+  } else if (stage === 'wasm' || stage === 'model') {
     showLoading('正在加载手势识别模型...');
   }
 }
@@ -190,6 +190,7 @@ function frame(now) {
   const dt = clamp(rawDtMs / 1000, 0.0005, 0.05);
 
   if (scene) {
+    if (ready) scene.adaptFrame(rawDtMs);
     scene.update(dt, now / 1000, pointer);
     scene.render();
   }
@@ -201,7 +202,7 @@ function frame(now) {
 
   if (ready) {
     if (!manualMode && !debugPointer && currentMode !== 'idle' && now - lastHandSeen > 1600) {
-      applyMode('idle');
+  applyMode('idle');
     }
     if (now - fpsUpdatedAt > 500) {
       fpsUpdatedAt = now;
@@ -289,7 +290,13 @@ window.__swordApp = {
     return stabilizer.state(performance.now());
   },
   get debug() {
-    return scene ? { ...scene.getDebugState(), pointer: { x: pointer.x, y: pointer.y, roll: pointer.roll, tilt: pointer.tilt, active: pointer.active }, fps: smoothedFps } : null;
+    if (!scene) return null;
+    return {
+      ...scene.getDebugState(),
+      pointer: { x: pointer.x, y: pointer.y, roll: pointer.roll, tilt: pointer.tilt, active: pointer.active },
+      fps: smoothedFps,
+      recognition: tracker ? tracker.getStats() : null,
+    };
   },
   setMode(mode) {
     if (!MODE_INFO[mode]) return;

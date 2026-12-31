@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { classifyHand, GestureStabilizer, OneEuroFilter, GESTURE } from '../src/gesture.js';
+
+const REAL_LANDMARKS = JSON.parse(
+  readFileSync(new URL('./fixtures/real-landmarks.json', import.meta.url), 'utf8')
+);
 
 const ASPECT = 4 / 3;
 
@@ -110,8 +115,26 @@ test('classifyHand recognizes all target gestures', () => {
   assert.equal(classifyHand(HANDS.thumbUp).gesture, GESTURE.THUMB);
   assert.equal(classifyHand(HANDS.pinch).gesture, GESTURE.PINCH);
   assert.equal(classifyHand(HANDS.middleOnly).gesture, GESTURE.UNKNOWN);
+  assert.equal(classifyHand(makeHand({ fingers: [true, true, false, true] })).gesture, GESTURE.UNKNOWN);
+  assert.equal(classifyHand(makeHand({ fingers: [true, false, true, true] })).gesture, GESTURE.UNKNOWN);
   assert.equal(classifyHand(null), null);
   assert.equal(classifyHand([]), null);
+});
+
+test('classifyHand matches real MediaPipe landmarks', () => {
+  for (const [name, rec] of Object.entries(REAL_LANDMARKS)) {
+    for (const hand of rec.hands) {
+      const landmarks = hand.map(([x, y, z]) => ({ x, y, z }));
+      const res = classifyHand(landmarks, rec.aspect);
+      assert.equal(res.gesture, rec.expected, `${name} expected ${rec.expected}, got ${res.gesture}`);
+      if (rec.expected === 'pinch') {
+        assert.equal(res.pinch, true, `${name} should be detected as pinching`);
+      }
+      if (rec.expected === 'thumb') {
+        assert.equal(res.thumbActive, true, `${name} should report raised thumb`);
+      }
+    }
+  }
 });
 
 test('classifyHand reports extended fingers and palm center', () => {
@@ -159,7 +182,7 @@ test('classifyHand stays stable under landmark noise', () => {
 });
 
 test('GestureStabilizer requires consecutive stable frames and rejects flicker', () => {
-  const st = new GestureStabilizer({ windowSize: 5, switchFrames: 4, handLostMs: 220 });
+  const st = new GestureStabilizer();
   let t = 0;
   const feed = (lm, dt = 33) => {
     t += dt;
@@ -192,7 +215,7 @@ test('GestureStabilizer requires consecutive stable frames and rejects flicker',
 });
 
 test('GestureStabilizer stabilizes thumb and pinch gestures', () => {
-  const st = new GestureStabilizer({ windowSize: 5, switchFrames: 4, handLostMs: 220 });
+  const st = new GestureStabilizer();
   let t = 0;
   const feed = (lm) => {
     t += 33;
@@ -213,8 +236,8 @@ test('GestureStabilizer stabilizes thumb and pinch gestures', () => {
   assert.equal(s.stableGesture, GESTURE.PINCH);
 });
 
-test('GestureStabilizer handles hand loss with grace period', () => {
-  const st = new GestureStabilizer({ windowSize: 5, switchFrames: 4, handLostMs: 220 });
+test('GestureStabilizer keeps last gesture through short hand loss', () => {
+  const st = new GestureStabilizer();
   let t = 0;
   const feed = (lm, dt) => {
     t += dt;
@@ -227,15 +250,37 @@ test('GestureStabilizer handles hand loss with grace period', () => {
 
   s = feed(null, 100);
   assert.equal(s.present, true);
-  s = feed(null, 200);
+  s = feed(null, 400);
   assert.equal(s.present, false);
   assert.deepEqual(s.fingers, [false, false, false, false]);
+  assert.equal(s.stableGesture, GESTURE.FIST);
 
   s = feed(HANDS.three, 33);
   assert.equal(s.present, true);
-  assert.equal(s.stableGesture, null);
-  for (let i = 0; i < 3; i++) s = feed(HANDS.three, 33);
+  assert.equal(s.stableGesture, GESTURE.FIST);
+  for (let i = 0; i < 4; i++) s = feed(HANDS.three, 33);
   assert.equal(s.stableGesture, GESTURE.THREE);
+});
+
+test('GestureStabilizer resets after long hand loss', () => {
+  const st = new GestureStabilizer();
+  let t = 0;
+  const feed = (lm, dt) => {
+    t += dt;
+    return st.update(lm ? classifyHand(lm) : null, t);
+  };
+  for (let i = 0; i < 6; i++) feed(HANDS.fist, 33);
+  assert.equal(st.state(t).stableGesture, GESTURE.FIST);
+
+  let s = feed(null, 1100);
+  assert.equal(s.present, false);
+  assert.equal(s.stableGesture, null);
+
+  s = feed(HANDS.point, 33);
+  assert.equal(s.present, true);
+  assert.equal(s.stableGesture, null);
+  for (let i = 0; i < 3; i++) s = feed(HANDS.point, 33);
+  assert.equal(s.stableGesture, GESTURE.POINT);
 });
 
 test('OneEuroFilter smooths jitter and follows fast motion', () => {

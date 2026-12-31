@@ -8,6 +8,8 @@ const HAND_CONNECTIONS = [
 ];
 
 const TIP_INDICES = [4, 8, 12, 16, 20];
+const INPUT_MAX_SIDE = 384;
+const MAX_CONSECUTIVE_ERRORS = 8;
 
 function makeError(code, message) {
   const err = new Error(message);
@@ -98,12 +100,39 @@ export class HandTracker {
     this.worker = null;
     this.workerReady = false;
     this.busy = false;
+    this._framePending = false;
     this.failed = false;
     this.stopped = false;
     this.delegate = '';
     this.stream = null;
     this._frameHandle = null;
     this._interval = null;
+    this._errors = 0;
+    this._lastResultAt = 0;
+    this._lastCaptureAt = 0;
+    this.stats = {
+      frames: 0,
+      hands: 0,
+      drops: 0,
+      errors: 0,
+      inferMs: 0,
+      resultFps: 0,
+      captureFps: 0,
+    };
+  }
+
+  getStats() {
+    const r = (v) => Math.round(v * 10) / 10;
+    return {
+      captureFps: r(this.stats.captureFps),
+      resultFps: r(this.stats.resultFps),
+      inferenceMs: r(this.stats.inferMs),
+      frames: this.stats.frames,
+      hands: this.stats.hands,
+      drops: this.stats.drops,
+      errors: this.stats.errors,
+      inputMaxSide: INPUT_MAX_SIDE,
+    };
   }
 
   async start() {
@@ -128,7 +157,7 @@ export class HandTracker {
             facingMode: 'user',
             width: { ideal: 640 },
             height: { ideal: 480 },
-            frameRate: { ideal: 30, max: 60 },
+            frameRate: { ideal: 30, max: 30 },
           },
         }),
         30000,
@@ -242,12 +271,49 @@ export class HandTracker {
 
         if (msg.type === 'result') {
           this.busy = false;
-          if (msg.dropped) return;
-          this.onResult?.(msg.hand, performance.now());
+          const kick = () => {
+            if (this._framePending) this._sendFrame();
+          };
+          const now = performance.now();
+          if (msg.dropped) {
+            this.stats.drops++;
+            kick();
+            return;
+          }
+          if (msg.error) {
+            this._errors++;
+            this.stats.errors++;
+            if (this._errors >= MAX_CONSECUTIVE_ERRORS) {
+              this._emitError(new Error(`手势识别异常：${msg.error}`));
+            } else {
+              this.onResult?.(null, now);
+            }
+            kick();
+            return;
+          }
+          this._errors = 0;
+          this.stats.hands++;
+          if (msg.inferenceMs > 0) {
+            this.stats.inferMs = this.stats.inferMs
+              ? this.stats.inferMs * 0.85 + msg.inferenceMs * 0.15
+              : msg.inferenceMs;
+          }
+          if (this._lastResultAt) {
+            const dt = now - this._lastResultAt;
+            if (dt > 0) {
+              const inst = 1000 / dt;
+              this.stats.resultFps = this.stats.resultFps
+                ? this.stats.resultFps * 0.9 + inst * 0.1
+                : inst;
+            }
+          }
+          this._lastResultAt = now;
+          this.onResult?.(msg.hand, now);
+          kick();
         }
       };
 
-      worker.postMessage({ type: 'init', preferGpu: true });
+      worker.postMessage({ type: 'init' });
     });
   }
 
@@ -257,13 +323,16 @@ export class HandTracker {
     if (typeof video.requestVideoFrameCallback === 'function') {
       const onVideoFrame = () => {
         if (this.stopped) return;
-        this._sendFrame();
+        this._framePending = true;
         this._frameHandle = video.requestVideoFrameCallback(onVideoFrame);
+        this._sendFrame();
       };
       this._frameHandle = video.requestVideoFrameCallback(onVideoFrame);
     } else {
       this._interval = setInterval(() => {
-        if (!this.stopped) this._sendFrame();
+        if (this.stopped) return;
+        this._framePending = true;
+        this._sendFrame();
       }, 33);
     }
   }
@@ -273,19 +342,46 @@ export class HandTracker {
     const video = this.video;
     if (video.readyState < 2 || !video.videoWidth) return;
     this.busy = true;
+    this._framePending = false;
     const timestamp = performance.now();
+    const maxDim = Math.max(video.videoWidth, video.videoHeight);
+    const scale = maxDim > INPUT_MAX_SIDE ? INPUT_MAX_SIDE / maxDim : 1;
     let bitmap;
     try {
-      bitmap = await createImageBitmap(video);
+      if (scale < 1) {
+        bitmap = await createImageBitmap(video, {
+          resizeWidth: Math.max(1, Math.round(video.videoWidth * scale)),
+          resizeHeight: Math.max(1, Math.round(video.videoHeight * scale)),
+          resizeQuality: 'medium',
+        });
+      } else {
+        bitmap = await createImageBitmap(video);
+      }
     } catch {
-      this.busy = false;
-      return;
+      try {
+        bitmap = await createImageBitmap(video);
+      } catch {
+        this.busy = false;
+        return;
+      }
     }
     if (this.stopped || this.failed || !this.worker) {
       bitmap.close?.();
       this.busy = false;
       return;
     }
+    const now = performance.now();
+    if (this._lastCaptureAt) {
+      const dt = now - this._lastCaptureAt;
+      if (dt > 0) {
+        const inst = 1000 / dt;
+        this.stats.captureFps = this.stats.captureFps
+          ? this.stats.captureFps * 0.9 + inst * 0.1
+          : inst;
+      }
+    }
+    this._lastCaptureAt = now;
+    this.stats.frames++;
     this.worker.postMessage({ type: 'frame', bitmap, timestamp }, [bitmap]);
   }
 
@@ -386,6 +482,7 @@ export class HandTracker {
 
   stop() {
     this.stopped = true;
+    this._framePending = false;
     if (this._frameHandle != null && typeof this.video.cancelVideoFrameCallback === 'function') {
       this.video.cancelVideoFrameCallback(this._frameHandle);
     }

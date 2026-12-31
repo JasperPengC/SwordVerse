@@ -17,6 +17,7 @@ const FINGER_CHAINS = [
 ];
 
 const THUMB_CHAIN = [2, 3, 4];
+const THUMB_FULL_CHAIN = [1, 2, 3, 4];
 const FEATURE_COUNT = 6;
 
 function clamp01(v) {
@@ -32,7 +33,7 @@ function sub(a, b) {
 }
 
 function length(v) {
-  return Math.hypot(v[0], v[1], v[2]);
+  return Math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
 }
 
 function normalize(v) {
@@ -44,7 +45,16 @@ function dot(a, b) {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-function analyzeChain(pts, chain, minChord, minAngle) {
+function chainRatio(pts, chain) {
+  let total = 0;
+  for (let i = 0; i < chain.length - 1; i++) {
+    total += length(sub(pts[chain[i + 1]], pts[chain[i]]));
+  }
+  const chord = length(sub(pts[chain[chain.length - 1]], pts[chain[0]]));
+  return chord / (total || 1e-9);
+}
+
+function analyzeChain(pts, chain, palmSize) {
   const a = pts[chain[0]];
   const b = pts[chain[1]];
   const c = pts[chain[2]];
@@ -63,12 +73,14 @@ function analyzeChain(pts, chain, minChord, minAngle) {
   const angle2 = l2 > 1e-6 && l3 > 1e-6 ? dot(normalize(bc), normalize(cd)) : 0;
   const angleScore = 0.55 * angle1 + 0.45 * angle2;
 
+  const reach = length(sub(d, pts[0])) / palmSize;
   const chordScore = clamp01((chordRatio - 0.52) / 0.34);
   const anglePart = clamp01((angleScore - 0.05) / 0.55);
-  const score = chordScore * anglePart;
-  const extended = chordRatio > minChord && angleScore > minAngle;
+  const reachPart = clamp01((reach - 0.95) / 0.5);
+  const score = chordScore * anglePart * reachPart;
+  const extended = chordRatio > 0.72 && angleScore > 0.52 && reach > 1.2;
 
-  return { extended, score, chordRatio, angleScore };
+  return { extended, score, chordRatio, angleScore, reach };
 }
 
 function analyzeThumb(pts, palmSize, upX, upY) {
@@ -82,22 +94,39 @@ function analyzeThumb(pts, palmSize, upX, upY) {
   const total = l1 + l2 || 1e-9;
   const chordRatio = length(sub(c, a)) / total;
   const angleScore = l1 > 1e-6 && l2 > 1e-6 ? dot(normalize(ab), normalize(bc)) : 0;
-  const extended = chordRatio > 0.72 && angleScore > 0.35;
-  const score = clamp01((chordRatio - 0.55) / 0.3) * clamp01((angleScore + 0.1) / 0.6);
+  const fullChordRatio = chainRatio(pts, THUMB_FULL_CHAIN);
+  const extended = chordRatio > 0.82 && angleScore > 0.55 && fullChordRatio > 0.78;
+  const score =
+    clamp01((chordRatio - 0.62) / 0.3) *
+    clamp01((angleScore - 0.25) / 0.6) *
+    clamp01((fullChordRatio - 0.6) / 0.3);
+
   const tipAlong = ((c.x - pts[0].x) * upX + (c.y - pts[0].y) * upY) / palmSize;
   const tipToIndexMcp = length(sub(c, pts[5])) / palmSize;
-  const raised = extended && tipAlong > 0.92 && tipToIndexMcp > 0.34;
-  return { extended, raised, score, chordRatio, angleScore, tipAlong, tipToIndexMcp };
+  const tipToMiddleMcp = length(sub(c, pts[9])) / palmSize;
+  const raised = extended && tipAlong > 0.78 && tipToIndexMcp > 0.5 && tipToMiddleMcp > 0.72;
+
+  return {
+    extended,
+    raised,
+    score,
+    chordRatio,
+    angleScore,
+    fullChordRatio,
+    tipAlong,
+    tipToIndexMcp,
+    tipToMiddleMcp,
+  };
 }
 
 function gestureFromFeatures(extended, thumbRaised, pinch) {
   if (pinch) return GESTURE.PINCH;
-  const count = extended.reduce((n, e) => n + (e ? 1 : 0), 0);
-  if (count === 0) return thumbRaised ? GESTURE.THUMB : GESTURE.FIST;
-  if (count === 1 && extended[0]) return GESTURE.POINT;
-  if (count === 2 && extended[0] && extended[1]) return GESTURE.TWO;
-  if (count === 3) return GESTURE.THREE;
-  if (count === 4) return GESTURE.OPEN;
+  const [index, middle, ring, pinky] = extended;
+  if (!index && !middle && !ring && !pinky) return thumbRaised ? GESTURE.THUMB : GESTURE.FIST;
+  if (index && !middle && !ring && !pinky) return GESTURE.POINT;
+  if (index && middle && !ring && !pinky) return GESTURE.TWO;
+  if (index && middle && ring && !pinky) return GESTURE.THREE;
+  if (index && middle && ring && pinky) return GESTURE.OPEN;
   return GESTURE.UNKNOWN;
 }
 
@@ -117,20 +146,17 @@ export function classifyHand(landmarks, aspect = 4 / 3) {
   const upX = up[0];
   const upY = up[1];
 
-  const fingers = FINGER_CHAINS.map((chain) => analyzeChain(pts, chain, 0.72, 0.52));
+  const fingers = FINGER_CHAINS.map((chain) => analyzeChain(pts, chain, palmSize));
   const thumb = analyzeThumb(pts, palmSize, upX, upY);
   const extended = fingers.map((f) => f.extended);
   const count = extended.reduce((n, e) => n + (e ? 1 : 0), 0);
 
   const pinchDist = length(sub(pts[4], pts[8])) / palmSize;
-  const indexTipAlong = ((pts[8].x - pts[0].x) * upX + (pts[8].y - pts[0].y) * upY) / palmSize;
   const pinch =
-    pinchDist < 0.55 &&
-    indexTipAlong > 1.3 &&
-    fingers[0].chordRatio > 0.55 &&
-    thumb.chordRatio > 0.5 &&
-    thumb.angleScore > 0.2 &&
-    thumb.tipAlong > 1.05;
+    pinchDist < 0.38 &&
+    fingers[0].chordRatio > 0.62 &&
+    fingers[0].reach > 1.15 &&
+    thumb.extended;
 
   const gesture = gestureFromFeatures(extended, thumb.raised, pinch);
 
@@ -184,70 +210,105 @@ function featuresOf(result) {
 }
 
 export class GestureStabilizer {
-  constructor({ windowSize = 5, switchFrames = 4, handLostMs = 220 } = {}) {
-    this.windowSize = windowSize;
-    this.switchFrames = switchFrames;
+  constructor({
+    windowMs = 160,
+    minFrames = 2,
+    confirmMs = 75,
+    handLostMs = 420,
+    resetMs = 1000,
+  } = {}) {
+    this.windowMs = windowMs;
+    this.minFrames = minFrames;
+    this.confirmMs = confirmMs;
     this.handLostMs = handLostMs;
+    this.resetMs = resetMs;
     this.history = [];
     this.stableFeatures = new Array(FEATURE_COUNT).fill(false);
     this.stableGesture = null;
     this.pending = null;
     this.pendingFrames = 0;
+    this.pendingSince = 0;
     this.present = false;
     this.lastSeen = -Infinity;
     this.stableSince = 0;
   }
 
+  _resetPending() {
+    this.pending = null;
+    this.pendingFrames = 0;
+    this.pendingSince = 0;
+  }
+
+  _majority(now) {
+    while (this.history.length && now - this.history[0].t > this.windowMs) {
+      this.history.shift();
+    }
+    const n = this.history.length;
+    if (!n) return new Array(FEATURE_COUNT).fill(false);
+    const need = Math.floor(n / 2) + 1;
+    const out = new Array(FEATURE_COUNT).fill(false);
+    for (let k = 0; k < FEATURE_COUNT; k++) {
+      let votes = 0;
+      for (const item of this.history) {
+        if (item.f[k]) votes++;
+      }
+      out[k] = votes >= need;
+    }
+    return out;
+  }
+
   update(result, now) {
     if (!result) {
-      this.pending = null;
-      this.pendingFrames = 0;
-      if (now - this.lastSeen > this.handLostMs) {
+      this._resetPending();
+      const gap = now - this.lastSeen;
+      if (gap > this.handLostMs) {
         this.present = false;
         this.history.length = 0;
         this.stableFeatures = new Array(FEATURE_COUNT).fill(false);
+        if (gap > this.resetMs && this.stableGesture !== null) {
+          this.stableGesture = null;
+          this.stableSince = now;
+        }
       }
       return this.state(now);
     }
 
+    const gap = now - this.lastSeen;
     if (!this.present) {
       this.present = true;
       this.history.length = 0;
-      this.pending = null;
-      this.pendingFrames = 0;
-      this.stableGesture = null;
-      this.stableSince = now;
+      this._resetPending();
+      if (gap > this.resetMs) {
+        this.stableGesture = null;
+        this.stableSince = now;
+      }
     }
     this.lastSeen = now;
 
-    this.history.push(featuresOf(result));
-    if (this.history.length > this.windowSize) this.history.shift();
-    const n = this.history.length;
-    const needVotes = Math.floor(n / 2) + 1;
-    const features = [0, 0, 0, 0, 0, 0].map((_, k) => {
-      let votes = 0;
-      for (const frame of this.history) if (frame[k]) votes++;
-      return votes >= needVotes;
-    });
+    this.history.push({ t: now, f: featuresOf(result) });
+    const features = this._majority(now);
     this.stableFeatures = features;
 
     const candidate = gestureFromFeatures(features.slice(0, 4), features[4], features[5]);
     if (candidate === GESTURE.UNKNOWN) {
-      this.pending = null;
-      this.pendingFrames = 0;
+      this._resetPending();
     } else if (candidate === this.pending) {
       this.pendingFrames++;
     } else {
       this.pending = candidate;
       this.pendingFrames = 1;
+      this.pendingSince = now;
     }
 
-    if (this.pending && this.pendingFrames >= this.switchFrames) {
+    if (
+      this.pending &&
+      this.pendingFrames >= this.minFrames &&
+      now - this.pendingSince >= this.confirmMs
+    ) {
       if (this.stableGesture !== this.pending) {
         this.stableGesture = this.pending;
         this.stableSince = now;
       }
-      this.pendingFrames = this.switchFrames;
     }
 
     return this.state(now);
