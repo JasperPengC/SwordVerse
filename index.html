@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>SwordVerse · 大庚剑阵</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23060f14'/%3E%3Cpath d='M32 8l7 20 17 4-17 4-7 20-7-20-17-4 17-4z' fill='%237df9d4'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="./styles.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/build/three.module.js",
+    "three/addons/": "./vendor/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="stage" aria-label="SwordVerse 3D 剑阵场景"></canvas>
+<div class="vignette" aria-hidden="true"></div>
+
+<header id="hud">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"></span>
+    <div class="brand-copy">
+      <h1>SwordVerse</h1>
+      <p>大庚剑阵 · 手势御剑</p>
+    </div>
+  </div>
+
+  <div class="mode-readout" id="mode-readout">
+    <div class="mode-name" id="mode-name">剑阵归位</div>
+    <div class="mode-sub" id="mode-sub">握拳 · 收剑入阵</div>
+  </div>
+
+  <div class="status" role="status" aria-live="polite">
+    <span class="status-dot" id="status-dot"></span>
+    <span id="status-text">初始化中</span>
+    <span class="status-sep" aria-hidden="true"></span>
+    <span id="fps">-- FPS</span>
+  </div>
+</header>
+
+<aside class="guide" id="guide" aria-label="手势说明">
+  <div class="guide-row" data-mode="fly">
+    <svg class="guide-icon" viewBox="0 0 32 32" aria-hidden="true">
+      <rect class="palm" x="6.2" y="16.8" width="20" height="11.4" rx="4.8" />
+      <rect class="f ext" x="8.4" y="2.8" width="3.2" height="15.5" rx="1.6" />
+      <rect class="f cur" x="13" y="13.4" width="3.2" height="4.6" rx="1.6" />
+      <rect class="f cur" x="17.6" y="13.4" width="3.2" height="4.6" rx="1.6" />
+      <rect class="f cur" x="22.2" y="13.8" width="3.2" height="4.2" rx="1.6" />
+    </svg>
+    <div class="guide-copy">
+      <span class="guide-gesture">一指</span>
+      <span class="guide-mode">御剑飞行</span>
+    </div>
+  </div>
+
+  <div class="guide-row" data-mode="formation">
+    <svg class="guide-icon" viewBox="0 0 32 32" aria-hidden="true">
+      <rect class="palm" x="6.2" y="16.8" width="20" height="11.4" rx="4.8" />
+      <rect class="f ext" x="8.4" y="2.8" width="3.2" height="15.5" rx="1.6" />
+      <rect class="f ext" x="13" y="2.8" width="3.2" height="15.5" rx="1.6" />
+      <rect class="f ext" x="17.6" y="2.8" width="3.2" height="15.5" rx="1.6" />
+      <rect class="f cur" x="22.2" y="13.8" width="3.2" height="4.2" rx="1.6" />
+    </svg>
+    <div class="guide-copy">
+      <span class="guide-gesture">三指</span>
+      <span class="guide-mode">大庚剑阵</span>
+    </div>
+  </div>
+
+  <div class="guide-row" data-mode="scatter">
+    <svg class="guide-icon" viewBox="0 0 32 32" aria-hidden="true">
+      <rect class="palm" x="6.2" y="16.8" width="20" height="11.4" rx="4.8" />
+      <rect class="f ext" x="8.4" y="2.8" width="3.2" height="15.5" rx="1.6" />
+      <rect class="f ext" x="13" y="2.8" width="3.2" height="15.5" rx="1.6" />
+      <rect class="f ext" x="17.6" y="2.8" width="3.2" height="15.5" rx="1.6" />
+      <rect class="f ext" x="22.2" y="2.8" width="3.2" height="15.5" rx="1.6" />
+    </svg>
+    <div class="guide-copy">
+      <span class="guide-gesture">五指</span>
+      <span class="guide-mode">天女散剑</span>
+    </div>
+  </div>
+
+  <div class="guide-row" data-mode="idle">
+    <svg class="guide-icon" viewBox="0 0 32 32" aria-hidden="true">
+      <rect class="palm" x="6.2" y="16.8" width="20" height="11.4" rx="4.8" />
+      <rect class="f cur" x="8.4" y="13.6" width="3.2" height="4.4" rx="1.6" />
+      <rect class="f cur" x="13" y="13.4" width="3.2" height="4.6" rx="1.6" />
+      <rect class="f cur" x="17.6" y="13.4" width="3.2" height="4.6" rx="1.6" />
+      <rect class="f cur" x="22.2" y="13.8" width="3.2" height="4.2" rx="1.6" />
+    </svg>
+    <div class="guide-copy">
+      <span class="guide-gesture">握拳</span>
+      <span class="guide-mode">归位待命</span>
+    </div>
+  </div>
+</aside>
+
+<div class="camera-panel" id="camera-panel">
+  <video id="camera-video" playsinline muted></video>
+  <canvas id="camera-canvas" width="320" height="240"></canvas>
+  <div class="camera-meta">
+    <span class="camera-dot" aria-hidden="true"></span>
+    手势追踪
+  </div>
+</div>
+
+<div class="loading" id="loading">
+  <div class="loading-inner">
+    <div class="loading-title">SwordVerse</div>
+    <div class="loading-line" aria-hidden="true"></div>
+    <div class="loading-spinner" id="loading-spinner" aria-hidden="true"></div>
+    <div class="loading-text" id="loading-text">正在加载资源...</div>
+    <button class="loading-retry" id="loading-retry" type="button">重新加载</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  window.__appStarted = false;
+  function showStartupError(message) {
+    var loading = document.getElementById('loading');
+    var text = document.getElementById('loading-text');
+    if (!loading || !text) return;
+    loading.classList.remove('hidden');
+    loading.classList.add('error');
+    text.textContent = message;
+  }
+  window.showStartupError = showStartupError;
+
+  var retry = document.getElementById('loading-retry');
+  if (retry) retry.addEventListener('click', function () { location.reload(); });
+
+  if (location.protocol === 'file:') {
+    showStartupError('请通过本地 HTTP 服务打开页面：双击项目根目录的 start.bat（自动选择可用端口），或在项目目录运行 python -m http.server 8765 --bind 127.0.0.1 后访问 http://127.0.0.1:8765/。直接用 file:// 打开会被浏览器拦截本地模块和模型文件。');
+    return;
+  }
+
+  setTimeout(function () {
+    if (!window.__appStarted) {
+      showStartupError('页面加载超时：请通过 start.bat 或本地 HTTP 服务访问（python -m http.server 8765 --bind 127.0.0.1），并检查 vendor 目录资源是否完整，然后刷新重试。');
+    }
+  }, 15000);
+})();
+</script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

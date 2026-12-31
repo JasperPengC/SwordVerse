@@ -1,0 +1,262 @@
+export const GESTURE = Object.freeze({
+  FIST: 'fist',
+  POINT: 'point',
+  THREE: 'three',
+  OPEN: 'open',
+  UNKNOWN: 'unknown',
+});
+
+const FINGER_CHAINS = [
+  [5, 6, 7, 8],
+  [9, 10, 11, 12],
+  [13, 14, 15, 16],
+  [17, 18, 19, 20],
+];
+
+const THUMB_CHAIN = [2, 3, 4];
+
+function clamp01(v) {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function sub(a, b) {
+  return [a.x - b.x, a.y - b.y, a.z - b.z];
+}
+
+function length(v) {
+  return Math.hypot(v[0], v[1], v[2]);
+}
+
+function normalize(v) {
+  const l = length(v) || 1e-9;
+  return [v[0] / l, v[1] / l, v[2] / l];
+}
+
+function dot(a, b) {
+  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+function analyzeChain(pts, chain, minChord, minAngle) {
+  const a = pts[chain[0]];
+  const b = pts[chain[1]];
+  const c = pts[chain[2]];
+  const d = pts[chain[3]];
+
+  const ab = sub(b, a);
+  const bc = sub(c, b);
+  const cd = sub(d, c);
+  const l1 = length(ab);
+  const l2 = length(bc);
+  const l3 = length(cd);
+  const total = l1 + l2 + l3 || 1e-9;
+  const chordRatio = length(sub(d, a)) / total;
+
+  const angle1 = l1 > 1e-6 && l2 > 1e-6 ? dot(normalize(ab), normalize(bc)) : 0;
+  const angle2 = l2 > 1e-6 && l3 > 1e-6 ? dot(normalize(bc), normalize(cd)) : 0;
+  const angleScore = 0.55 * angle1 + 0.45 * angle2;
+
+  const chordScore = clamp01((chordRatio - 0.52) / 0.34);
+  const anglePart = clamp01((angleScore - 0.05) / 0.55);
+  const score = chordScore * anglePart;
+  const extended = chordRatio > minChord && angleScore > minAngle;
+
+  return { extended, score, chordRatio, angleScore };
+}
+
+function analyzeThumb(pts) {
+  const a = pts[THUMB_CHAIN[0]];
+  const b = pts[THUMB_CHAIN[1]];
+  const c = pts[THUMB_CHAIN[2]];
+  const ab = sub(b, a);
+  const bc = sub(c, b);
+  const l1 = length(ab);
+  const l2 = length(bc);
+  const total = l1 + l2 || 1e-9;
+  const chordRatio = length(sub(c, a)) / total;
+  const angleScore = l1 > 1e-6 && l2 > 1e-6 ? dot(normalize(ab), normalize(bc)) : 0;
+  return {
+    extended: chordRatio > 0.72 && angleScore > 0.35,
+    score: clamp01((chordRatio - 0.55) / 0.3) * clamp01((angleScore + 0.1) / 0.6),
+  };
+}
+
+export function classifyHand(landmarks, aspect = 4 / 3) {
+  if (!landmarks || landmarks.length < 21) return null;
+
+  const pts = new Array(21);
+  for (let i = 0; i < 21; i++) {
+    const p = landmarks[i];
+    pts[i] = { x: p.x * aspect, y: p.y, z: (p.z ?? 0) * aspect };
+  }
+
+  const palmSize = length(sub(pts[9], pts[0]));
+  if (palmSize < 1e-4) return null;
+
+  const fingers = FINGER_CHAINS.map((chain) => analyzeChain(pts, chain, 0.72, 0.52));
+  const thumb = analyzeThumb(pts);
+  const extended = fingers.map((f) => f.extended);
+  const count = extended.reduce((n, e) => n + (e ? 1 : 0), 0);
+
+  let gesture = GESTURE.UNKNOWN;
+  if (count === 0) gesture = GESTURE.FIST;
+  else if (count === 1 && extended[0]) gesture = GESTURE.POINT;
+  else if (count === 3) gesture = GESTURE.THREE;
+  else if (count === 4) gesture = GESTURE.OPEN;
+
+  const palmWeights = [
+    [0, 0.12],
+    [5, 0.2],
+    [9, 0.3],
+    [13, 0.22],
+    [17, 0.16],
+  ];
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (const [idx, w] of palmWeights) {
+    const p = landmarks[idx];
+    cx += p.x * w;
+    cy += p.y * w;
+    cz += (p.z ?? 0) * w;
+  }
+
+  return {
+    gesture,
+    extended,
+    count,
+    thumbExtended: thumb.extended,
+    scores: fingers.map((f) => f.score),
+    thumbScore: thumb.score,
+    palmSize,
+    center: { x: cx, y: cy, z: cz },
+  };
+}
+
+function gestureFromFingers(fingers) {
+  const count = fingers.reduce((n, e) => n + (e ? 1 : 0), 0);
+  if (count === 0) return GESTURE.FIST;
+  if (count === 1 && fingers[0]) return GESTURE.POINT;
+  if (count === 3) return GESTURE.THREE;
+  if (count === 4) return GESTURE.OPEN;
+  return GESTURE.UNKNOWN;
+}
+
+export class GestureStabilizer {
+  constructor({ windowSize = 5, switchFrames = 4, handLostMs = 220 } = {}) {
+    this.windowSize = windowSize;
+    this.switchFrames = switchFrames;
+    this.handLostMs = handLostMs;
+    this.history = [];
+    this.stableFingers = [false, false, false, false];
+    this.stableGesture = null;
+    this.pending = null;
+    this.pendingFrames = 0;
+    this.present = false;
+    this.lastSeen = -Infinity;
+    this.stableSince = 0;
+  }
+
+  update(result, now) {
+    if (!result) {
+      this.pending = null;
+      this.pendingFrames = 0;
+      if (now - this.lastSeen > this.handLostMs) {
+        this.present = false;
+        this.history.length = 0;
+        this.stableFingers = [false, false, false, false];
+      }
+      return this.state(now);
+    }
+
+    if (!this.present) {
+      this.present = true;
+      this.history.length = 0;
+      this.pending = null;
+      this.pendingFrames = 0;
+      this.stableGesture = null;
+      this.stableSince = now;
+    }
+    this.lastSeen = now;
+
+    this.history.push(result.extended ? result.extended.slice() : [false, false, false, false]);
+    if (this.history.length > this.windowSize) this.history.shift();
+    const n = this.history.length;
+    const needVotes = Math.floor(n / 2) + 1;
+    const fingers = [0, 0, 0, 0].map((_, k) => {
+      let votes = 0;
+      for (const frame of this.history) if (frame[k]) votes++;
+      return votes >= needVotes;
+    });
+    this.stableFingers = fingers;
+
+    const candidate = gestureFromFingers(fingers);
+    if (candidate === GESTURE.UNKNOWN) {
+      this.pending = null;
+      this.pendingFrames = 0;
+    } else if (candidate === this.pending) {
+      this.pendingFrames++;
+    } else {
+      this.pending = candidate;
+      this.pendingFrames = 1;
+    }
+
+    if (this.pending && this.pendingFrames >= this.switchFrames) {
+      if (this.stableGesture !== this.pending) {
+        this.stableGesture = this.pending;
+        this.stableSince = now;
+      }
+      this.pendingFrames = this.switchFrames;
+    }
+
+    return this.state(now);
+  }
+
+  state(now) {
+    return {
+      present: this.present,
+      stableGesture: this.stableGesture,
+      candidate: this.pending,
+      pendingFrames: this.pendingFrames,
+      fingers: this.stableFingers.slice(),
+      since: this.stableSince,
+    };
+  }
+}
+
+function smoothingAlpha(cutoff, dt) {
+  const tau = 1 / (2 * Math.PI * cutoff);
+  return 1 / (1 + tau / dt);
+}
+
+export class OneEuroFilter {
+  constructor({ minCutoff = 1.4, beta = 1.2, dCutoff = 1.0 } = {}) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.reset();
+  }
+
+  reset() {
+    this.primed = false;
+    this.value = 0;
+    this.derivative = 0;
+  }
+
+  filter(value, dt) {
+    if (!this.primed) {
+      this.primed = true;
+      this.value = value;
+      this.derivative = 0;
+      return value;
+    }
+    if (!(dt > 0)) return this.value;
+    const step = Math.min(dt, 0.1);
+    const rawDerivative = (value - this.value) / step;
+    const dAlpha = smoothingAlpha(this.dCutoff, step);
+    this.derivative += dAlpha * (rawDerivative - this.derivative);
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.derivative);
+    const alpha = smoothingAlpha(cutoff, step);
+    this.value += alpha * (value - this.value);
+    return this.value;
+  }
+}
