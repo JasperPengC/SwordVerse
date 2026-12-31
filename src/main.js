@@ -1,22 +1,36 @@
-import { SwordScene } from './scene.js';
+import { SwordScene, MODE_ACCENT } from './scene.js';
 import { HandTracker } from './tracker.js';
 import { classifyHand, GestureStabilizer, OneEuroFilter, GESTURE } from './gesture.js';
 
 const MODE_INFO = {
-  idle: { name: '剑阵归位', sub: '握拳 · 收剑入阵', accent: '#7df9d4' },
-  fly: { name: '御剑飞行', sub: '一指 · 随心而动', accent: '#8fd8ff' },
-  formation: { name: '大庚剑阵', sub: '三指 · 万剑成阵', accent: '#f3d28a' },
-  scatter: { name: '天女散剑', sub: '五指 · 剑雨纷飞', accent: '#b9f2ff' },
+  idle: { name: '剑阵归位', sub: '握拳 · 收剑入阵', accent: MODE_ACCENT.idle },
+  fly: { name: '御剑飞行', sub: '一指 · 随心而动', accent: MODE_ACCENT.fly },
+  twin: { name: '双剑合璧', sub: '剑指 · 双螺旋合璧', accent: MODE_ACCENT.twin },
+  formation: { name: '大庚剑阵', sub: '三指 · 万剑成阵', accent: MODE_ACCENT.formation },
+  scatter: { name: '天女散剑', sub: '五指 · 剑雨纷飞', accent: MODE_ACCENT.scatter },
+  surge: { name: '万剑朝宗', sub: '竖拇 · 剑卷狂澜', accent: MODE_ACCENT.surge },
+  focus: { name: '聚剑成束', sub: '捏合 · 千剑归一', accent: MODE_ACCENT.focus },
 };
 
 const GESTURE_TO_MODE = {
   [GESTURE.FIST]: 'idle',
   [GESTURE.POINT]: 'fly',
+  [GESTURE.TWO]: 'twin',
   [GESTURE.THREE]: 'formation',
   [GESTURE.OPEN]: 'scatter',
+  [GESTURE.THUMB]: 'surge',
+  [GESTURE.PINCH]: 'focus',
 };
 
-const KEY_TO_MODE = { 1: 'fly', 2: 'formation', 3: 'scatter', 4: 'idle' };
+const KEY_TO_MODE = {
+  1: 'fly',
+  2: 'formation',
+  3: 'scatter',
+  4: 'idle',
+  5: 'twin',
+  6: 'surge',
+  7: 'focus',
+};
 
 const canvas = document.getElementById('stage');
 const video = document.getElementById('camera-video');
@@ -45,11 +59,14 @@ let lastFrameTs = 0;
 let fpsUpdatedAt = 0;
 let smoothedFps = 60;
 let failed = false;
+let debugPointer = false;
 
-const pointer = { x: 0, y: 0, active: false };
+const pointer = { x: 0, y: 0, roll: 0, tilt: 0, active: false };
 const stabilizer = new GestureStabilizer({ windowSize: 5, switchFrames: 4, handLostMs: 220 });
 const filterX = new OneEuroFilter({ minCutoff: 1.35, beta: 1.15, dCutoff: 1.0 });
 const filterY = new OneEuroFilter({ minCutoff: 1.35, beta: 1.15, dCutoff: 1.0 });
+const filterRoll = new OneEuroFilter({ minCutoff: 1.6, beta: 0.8, dCutoff: 1.0 });
+const filterTilt = new OneEuroFilter({ minCutoff: 1.6, beta: 0.8, dCutoff: 1.0 });
 
 function clamp(v, min, max) {
   return v < min ? min : v > max ? max : v;
@@ -121,6 +138,7 @@ function handleResult(hand, now) {
     const aspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 4 / 3;
     classification = classifyHand(hand.landmarks, aspect);
   }
+  if (classification) debugPointer = false;
 
   if (classification) {
     lastHandSeen = now;
@@ -129,16 +147,22 @@ function handleResult(hand, now) {
     if (gap > 350) {
       filterX.reset();
       filterY.reset();
+      filterRoll.reset();
+      filterTilt.reset();
     }
-    const dt = lastPointerAt > 0 ? gap / 1000 : 0.033;
+    const dt = lastPointerAt > 0 ? clamp(gap / 1000, 0.001, 0.1) : 0.033;
     const gain = 1.28;
     const rawX = clamp((0.5 - classification.center.x) * 2 * gain, -1, 1);
     const rawY = clamp((0.5 - classification.center.y) * 2 * gain, -1, 1);
     pointer.x = filterX.filter(rawX, dt);
     pointer.y = filterY.filter(rawY, dt);
+    const rawRoll = clamp(classification.roll / (Math.PI / 2), -1, 1);
+    const rawTilt = clamp(-classification.tilt * 1.6, -1, 1);
+    pointer.roll = filterRoll.filter(rawRoll, dt);
+    pointer.tilt = filterTilt.filter(rawTilt, dt);
     pointer.active = true;
     lastPointerAt = now;
-  } else {
+  } else if (!debugPointer) {
     pointer.active = false;
   }
 
@@ -176,14 +200,14 @@ function frame(now) {
   }
 
   if (ready) {
-    if (!manualMode && currentMode !== 'idle' && now - lastHandSeen > 1600) {
+    if (!manualMode && !debugPointer && currentMode !== 'idle' && now - lastHandSeen > 1600) {
       applyMode('idle');
     }
     if (now - fpsUpdatedAt > 500) {
       fpsUpdatedAt = now;
       fpsEl.textContent = `${Math.round(smoothedFps)} FPS`;
     }
-    if (now - lastResultAt > 1000 && now - lastStatusAt > 400) {
+    if (!debugPointer && now - lastResultAt > 1000 && now - lastStatusAt > 400) {
       lastStatusAt = now;
       pointer.active = false;
       setStatus('wait', `等待手势 · ${delegate}`);
@@ -256,7 +280,7 @@ window.__swordApp = {
     return delegate;
   },
   get pointer() {
-    return { x: pointer.x, y: pointer.y, active: pointer.active };
+    return { x: pointer.x, y: pointer.y, roll: pointer.roll, tilt: pointer.tilt, active: pointer.active };
   },
   get fps() {
     return smoothedFps;
@@ -264,10 +288,24 @@ window.__swordApp = {
   get gesture() {
     return stabilizer.state(performance.now());
   },
+  get debug() {
+    return scene ? { ...scene.getDebugState(), pointer: { x: pointer.x, y: pointer.y, roll: pointer.roll, tilt: pointer.tilt, active: pointer.active }, fps: smoothedFps } : null;
+  },
   setMode(mode) {
     if (!MODE_INFO[mode]) return;
     manualMode = true;
     applyMode(mode);
+  },
+  setPointer(p = {}) {
+    debugPointer = true;
+    if (typeof p.x === 'number') pointer.x = clamp(p.x, -1, 1);
+    if (typeof p.y === 'number') pointer.y = clamp(p.y, -1, 1);
+    if (typeof p.roll === 'number') pointer.roll = clamp(p.roll, -1, 1);
+    if (typeof p.tilt === 'number') pointer.tilt = clamp(p.tilt, -1, 1);
+    if (typeof p.active === 'boolean') pointer.active = p.active;
+    else pointer.active = true;
+    lastHandSeen = performance.now();
+    lastPointerAt = performance.now();
   },
 };
 

@@ -47,9 +47,7 @@ function makeHand({ fingers, thumb = true }) {
   const lm = new Array(21).fill(null);
   lm[0] = toLandmark(wrist[0], wrist[1]);
 
-  // thumb
-  const thumbBase = [0.4, 0.78];
-  lm[1] = toLandmark(thumbBase[0], thumbBase[1]);
+  lm[1] = toLandmark(0.4, 0.78);
   if (thumb) {
     lm[2] = toLandmark(0.33, 0.72);
     lm[3] = toLandmark(0.28, 0.65);
@@ -70,21 +68,47 @@ function makeHand({ fingers, thumb = true }) {
   return lm;
 }
 
+function makePinchHand() {
+  const lm = makeHand({ fingers: [true, false, false, false], thumb: false });
+  lm[2] = toLandmark(0.34, 0.6);
+  lm[3] = toLandmark(0.36, 0.48);
+  lm[4] = toLandmark(0.395, 0.36);
+  return lm;
+}
+
+function rotateHand(lm, angle) {
+  const wx = lm[0].x * ASPECT;
+  const wy = lm[0].y;
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return lm.map((p) => {
+    const x = p.x * ASPECT - wx;
+    const y = p.y - wy;
+    const rx = x * c - y * s;
+    const ry = x * s + y * c;
+    return { x: (rx + wx) / ASPECT, y: ry + wy, z: p.z };
+  });
+}
+
 const HANDS = {
   fist: makeHand({ fingers: [false, false, false, false], thumb: false }),
   point: makeHand({ fingers: [true, false, false, false], thumb: false }),
+  two: makeHand({ fingers: [true, true, false, false], thumb: false }),
   three: makeHand({ fingers: [true, true, true, false], thumb: true }),
   open: makeHand({ fingers: [true, true, true, true], thumb: true }),
-  two: makeHand({ fingers: [true, true, false, false], thumb: false }),
+  thumbUp: makeHand({ fingers: [false, false, false, false], thumb: true }),
+  pinch: makePinchHand(),
   middleOnly: makeHand({ fingers: [false, true, false, false], thumb: false }),
 };
 
-test('classifyHand recognizes the four target gestures', () => {
+test('classifyHand recognizes all target gestures', () => {
   assert.equal(classifyHand(HANDS.fist).gesture, GESTURE.FIST);
   assert.equal(classifyHand(HANDS.point).gesture, GESTURE.POINT);
+  assert.equal(classifyHand(HANDS.two).gesture, GESTURE.TWO);
   assert.equal(classifyHand(HANDS.three).gesture, GESTURE.THREE);
   assert.equal(classifyHand(HANDS.open).gesture, GESTURE.OPEN);
-  assert.equal(classifyHand(HANDS.two).gesture, GESTURE.UNKNOWN);
+  assert.equal(classifyHand(HANDS.thumbUp).gesture, GESTURE.THUMB);
+  assert.equal(classifyHand(HANDS.pinch).gesture, GESTURE.PINCH);
   assert.equal(classifyHand(HANDS.middleOnly).gesture, GESTURE.UNKNOWN);
   assert.equal(classifyHand(null), null);
   assert.equal(classifyHand([]), null);
@@ -97,6 +121,29 @@ test('classifyHand reports extended fingers and palm center', () => {
   assert.ok(res.center.x > 0.34 && res.center.x < 0.45);
   assert.ok(res.center.y > 0.6 && res.center.y < 0.85);
   assert.ok(res.palmSize > 0.2 && res.palmSize < 0.4);
+});
+
+test('classifyHand reports thumb, pinch and palm orientation', () => {
+  const fist = classifyHand(HANDS.fist);
+  assert.equal(fist.thumbActive, false);
+  assert.equal(fist.pinch, false);
+
+  const thumb = classifyHand(HANDS.thumbUp);
+  assert.equal(thumb.thumbActive, true);
+  assert.equal(thumb.pinch, false);
+
+  const pinch = classifyHand(HANDS.pinch);
+  assert.equal(pinch.pinch, true);
+  assert.ok(pinch.pinchDist < 0.55);
+
+  const open = classifyHand(HANDS.open);
+  assert.equal(open.pinch, false);
+  assert.ok(Math.abs(open.roll) < 0.05);
+  assert.ok(Math.abs(open.tilt) < 0.05);
+
+  const rotated = classifyHand(rotateHand(HANDS.open, Math.PI / 6));
+  assert.ok(Math.abs(rotated.roll - Math.PI / 6) < 0.05);
+  assert.ok(Math.abs(rotated.tilt - 0.5) < 0.05);
 });
 
 test('classifyHand stays stable under landmark noise', () => {
@@ -120,7 +167,6 @@ test('GestureStabilizer requires consecutive stable frames and rejects flicker',
     return st.update(cls, t);
   };
 
-  // 4 frames of point switch
   let s;
   for (let i = 0; i < 3; i++) s = feed(HANDS.point);
   assert.equal(s.stableGesture, null);
@@ -128,27 +174,43 @@ test('GestureStabilizer requires consecutive stable frames and rejects flicker',
   assert.equal(s.stableGesture, GESTURE.POINT);
   assert.equal(s.present, true);
 
-  // a 3-frame blip of open must not switch
   for (let i = 0; i < 3; i++) s = feed(HANDS.open);
   assert.equal(s.stableGesture, GESTURE.POINT);
-  s = feed(HANDS.point);
+
+  for (let i = 0; i < 8; i++) s = feed(HANDS.middleOnly);
   assert.equal(s.stableGesture, GESTURE.POINT);
 
-  // unknown gesture holds current mode
-  for (let i = 0; i < 8; i++) s = feed(HANDS.two);
-  assert.equal(s.stableGesture, GESTURE.POINT);
-
-  // sustained open switches after window lag + confirmation frames
   for (let i = 0; i < 4; i++) s = feed(HANDS.open);
   assert.equal(s.stableGesture, GESTURE.POINT);
   for (let i = 0; i < 2; i++) s = feed(HANDS.open);
   assert.equal(s.stableGesture, GESTURE.OPEN);
 
-  // intermittent flicker during open should not break stabilized fingers
   for (let i = 0; i < 12; i++) {
     s = feed(i % 3 === 0 ? HANDS.three : HANDS.open);
   }
   assert.equal(s.stableGesture, GESTURE.OPEN);
+});
+
+test('GestureStabilizer stabilizes thumb and pinch gestures', () => {
+  const st = new GestureStabilizer({ windowSize: 5, switchFrames: 4, handLostMs: 220 });
+  let t = 0;
+  const feed = (lm) => {
+    t += 33;
+    return st.update(classifyHand(lm), t);
+  };
+  let s;
+  for (let i = 0; i < 4; i++) s = feed(HANDS.open);
+  assert.equal(s.stableGesture, GESTURE.OPEN);
+
+  for (let i = 0; i < 5; i++) s = feed(HANDS.thumbUp);
+  assert.equal(s.stableGesture, GESTURE.OPEN);
+  s = feed(HANDS.thumbUp);
+  assert.equal(s.stableGesture, GESTURE.THUMB);
+
+  for (let i = 0; i < 5; i++) s = feed(HANDS.pinch);
+  assert.equal(s.stableGesture, GESTURE.THUMB);
+  s = feed(HANDS.pinch);
+  assert.equal(s.stableGesture, GESTURE.PINCH);
 });
 
 test('GestureStabilizer handles hand loss with grace period', () => {
@@ -169,7 +231,6 @@ test('GestureStabilizer handles hand loss with grace period', () => {
   assert.equal(s.present, false);
   assert.deepEqual(s.fingers, [false, false, false, false]);
 
-  // reacquire requires fresh confirmation
   s = feed(HANDS.three, 33);
   assert.equal(s.present, true);
   assert.equal(s.stableGesture, null);

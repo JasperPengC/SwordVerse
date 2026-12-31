@@ -321,14 +321,14 @@ export class HandTracker {
     ctx.stroke();
 
     const extended = classification?.extended || [];
-    const thumbExtended = classification?.thumbExtended || false;
+    const thumbActive = !!classification?.thumbActive;
     for (let i = 0; i < 21; i++) {
       const p = lm[i];
       const tipPos = TIP_INDICES.indexOf(i);
       let color = 'rgba(170, 255, 230, 0.6)';
       let radius = 1.7;
       if (tipPos >= 0) {
-        const active = tipPos === 0 ? thumbExtended : extended[tipPos - 1];
+        const active = tipPos === 0 ? thumbActive : extended[tipPos - 1];
         color = active ? 'rgba(255, 230, 165, 0.95)' : 'rgba(170, 255, 230, 0.45)';
         radius = active ? 3 : 2.1;
       }
@@ -336,6 +336,27 @@ export class HandTracker {
       ctx.arc(mx(p), my(p), radius, 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
+    }
+
+    if (classification?.pinch) {
+      const tx = mx(lm[4]);
+      const ty = my(lm[4]);
+      const ix = mx(lm[8]);
+      const iy = my(lm[8]);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(ix, iy);
+      ctx.strokeStyle = 'rgba(194, 166, 255, 0.5)';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(230, 220, 255, 0.95)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc((tx + ix) / 2, (ty + iy) / 2, 6, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(220, 205, 255, 0.9)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
     }
 
     if (classification?.center) {

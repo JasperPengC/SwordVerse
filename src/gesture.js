@@ -1,8 +1,11 @@
 export const GESTURE = Object.freeze({
   FIST: 'fist',
   POINT: 'point',
+  TWO: 'two',
   THREE: 'three',
   OPEN: 'open',
+  THUMB: 'thumb',
+  PINCH: 'pinch',
   UNKNOWN: 'unknown',
 });
 
@@ -14,9 +17,14 @@ const FINGER_CHAINS = [
 ];
 
 const THUMB_CHAIN = [2, 3, 4];
+const FEATURE_COUNT = 6;
 
 function clamp01(v) {
   return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function clamp(v, min, max) {
+  return v < min ? min : v > max ? max : v;
 }
 
 function sub(a, b) {
@@ -63,7 +71,7 @@ function analyzeChain(pts, chain, minChord, minAngle) {
   return { extended, score, chordRatio, angleScore };
 }
 
-function analyzeThumb(pts) {
+function analyzeThumb(pts, palmSize, upX, upY) {
   const a = pts[THUMB_CHAIN[0]];
   const b = pts[THUMB_CHAIN[1]];
   const c = pts[THUMB_CHAIN[2]];
@@ -74,10 +82,23 @@ function analyzeThumb(pts) {
   const total = l1 + l2 || 1e-9;
   const chordRatio = length(sub(c, a)) / total;
   const angleScore = l1 > 1e-6 && l2 > 1e-6 ? dot(normalize(ab), normalize(bc)) : 0;
-  return {
-    extended: chordRatio > 0.72 && angleScore > 0.35,
-    score: clamp01((chordRatio - 0.55) / 0.3) * clamp01((angleScore + 0.1) / 0.6),
-  };
+  const extended = chordRatio > 0.72 && angleScore > 0.35;
+  const score = clamp01((chordRatio - 0.55) / 0.3) * clamp01((angleScore + 0.1) / 0.6);
+  const tipAlong = ((c.x - pts[0].x) * upX + (c.y - pts[0].y) * upY) / palmSize;
+  const tipToIndexMcp = length(sub(c, pts[5])) / palmSize;
+  const raised = extended && tipAlong > 0.92 && tipToIndexMcp > 0.34;
+  return { extended, raised, score, chordRatio, angleScore, tipAlong, tipToIndexMcp };
+}
+
+function gestureFromFeatures(extended, thumbRaised, pinch) {
+  if (pinch) return GESTURE.PINCH;
+  const count = extended.reduce((n, e) => n + (e ? 1 : 0), 0);
+  if (count === 0) return thumbRaised ? GESTURE.THUMB : GESTURE.FIST;
+  if (count === 1 && extended[0]) return GESTURE.POINT;
+  if (count === 2 && extended[0] && extended[1]) return GESTURE.TWO;
+  if (count === 3) return GESTURE.THREE;
+  if (count === 4) return GESTURE.OPEN;
+  return GESTURE.UNKNOWN;
 }
 
 export function classifyHand(landmarks, aspect = 4 / 3) {
@@ -89,19 +110,29 @@ export function classifyHand(landmarks, aspect = 4 / 3) {
     pts[i] = { x: p.x * aspect, y: p.y, z: (p.z ?? 0) * aspect };
   }
 
-  const palmSize = length(sub(pts[9], pts[0]));
+  const palmVec = sub(pts[9], pts[0]);
+  const palmSize = length(palmVec);
   if (palmSize < 1e-4) return null;
+  const up = normalize(palmVec);
+  const upX = up[0];
+  const upY = up[1];
 
   const fingers = FINGER_CHAINS.map((chain) => analyzeChain(pts, chain, 0.72, 0.52));
-  const thumb = analyzeThumb(pts);
+  const thumb = analyzeThumb(pts, palmSize, upX, upY);
   const extended = fingers.map((f) => f.extended);
   const count = extended.reduce((n, e) => n + (e ? 1 : 0), 0);
 
-  let gesture = GESTURE.UNKNOWN;
-  if (count === 0) gesture = GESTURE.FIST;
-  else if (count === 1 && extended[0]) gesture = GESTURE.POINT;
-  else if (count === 3) gesture = GESTURE.THREE;
-  else if (count === 4) gesture = GESTURE.OPEN;
+  const pinchDist = length(sub(pts[4], pts[8])) / palmSize;
+  const indexTipAlong = ((pts[8].x - pts[0].x) * upX + (pts[8].y - pts[0].y) * upY) / palmSize;
+  const pinch =
+    pinchDist < 0.55 &&
+    indexTipAlong > 1.3 &&
+    fingers[0].chordRatio > 0.55 &&
+    thumb.chordRatio > 0.5 &&
+    thumb.angleScore > 0.2 &&
+    thumb.tipAlong > 1.05;
+
+  const gesture = gestureFromFeatures(extended, thumb.raised, pinch);
 
   const palmWeights = [
     [0, 0.12],
@@ -120,25 +151,36 @@ export function classifyHand(landmarks, aspect = 4 / 3) {
     cz += (p.z ?? 0) * w;
   }
 
+  const roll = Math.atan2(upX, -upY);
+  const tilt = clamp(upX, -1, 1);
+
   return {
     gesture,
     extended,
     count,
     thumbExtended: thumb.extended,
+    thumbActive: thumb.raised,
+    pinch,
+    pinchDist,
     scores: fingers.map((f) => f.score),
     thumbScore: thumb.score,
     palmSize,
+    roll,
+    tilt,
     center: { x: cx, y: cy, z: cz },
   };
 }
 
-function gestureFromFingers(fingers) {
-  const count = fingers.reduce((n, e) => n + (e ? 1 : 0), 0);
-  if (count === 0) return GESTURE.FIST;
-  if (count === 1 && fingers[0]) return GESTURE.POINT;
-  if (count === 3) return GESTURE.THREE;
-  if (count === 4) return GESTURE.OPEN;
-  return GESTURE.UNKNOWN;
+function featuresOf(result) {
+  const ext = result?.extended || [];
+  return [
+    !!ext[0],
+    !!ext[1],
+    !!ext[2],
+    !!ext[3],
+    !!result?.thumbActive,
+    !!result?.pinch,
+  ];
 }
 
 export class GestureStabilizer {
@@ -147,7 +189,7 @@ export class GestureStabilizer {
     this.switchFrames = switchFrames;
     this.handLostMs = handLostMs;
     this.history = [];
-    this.stableFingers = [false, false, false, false];
+    this.stableFeatures = new Array(FEATURE_COUNT).fill(false);
     this.stableGesture = null;
     this.pending = null;
     this.pendingFrames = 0;
@@ -163,7 +205,7 @@ export class GestureStabilizer {
       if (now - this.lastSeen > this.handLostMs) {
         this.present = false;
         this.history.length = 0;
-        this.stableFingers = [false, false, false, false];
+        this.stableFeatures = new Array(FEATURE_COUNT).fill(false);
       }
       return this.state(now);
     }
@@ -178,18 +220,18 @@ export class GestureStabilizer {
     }
     this.lastSeen = now;
 
-    this.history.push(result.extended ? result.extended.slice() : [false, false, false, false]);
+    this.history.push(featuresOf(result));
     if (this.history.length > this.windowSize) this.history.shift();
     const n = this.history.length;
     const needVotes = Math.floor(n / 2) + 1;
-    const fingers = [0, 0, 0, 0].map((_, k) => {
+    const features = [0, 0, 0, 0, 0, 0].map((_, k) => {
       let votes = 0;
       for (const frame of this.history) if (frame[k]) votes++;
       return votes >= needVotes;
     });
-    this.stableFingers = fingers;
+    this.stableFeatures = features;
 
-    const candidate = gestureFromFingers(fingers);
+    const candidate = gestureFromFeatures(features.slice(0, 4), features[4], features[5]);
     if (candidate === GESTURE.UNKNOWN) {
       this.pending = null;
       this.pendingFrames = 0;
@@ -217,7 +259,9 @@ export class GestureStabilizer {
       stableGesture: this.stableGesture,
       candidate: this.pending,
       pendingFrames: this.pendingFrames,
-      fingers: this.stableFingers.slice(),
+      fingers: this.stableFeatures.slice(0, 4),
+      thumb: this.stableFeatures[4],
+      pinch: this.stableFeatures[5],
       since: this.stableSince,
     };
   }
